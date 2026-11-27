@@ -103,6 +103,7 @@ fun ImageInspectorSheet(
   onSaveImage: () -> Unit,
   onRevertImage: () -> Unit,
   onApplyManualSpec: (width: Int, height: Int, format: PixelFormat, applyMatching: Boolean) -> Unit,
+  onPrepareZoomPreview: () -> Unit = {},
   onDismiss: () -> Unit,
 ) {
   var widthText by remember(entry.index, entry.spec) {
@@ -156,7 +157,10 @@ fun ImageInspectorSheet(
               .background(Color.Black)
               .then(
                 if (fullImageBitmap != null) {
-                  Modifier.clickable { showZoomPreview = true }
+                  Modifier.clickable {
+                    onPrepareZoomPreview()
+                    showZoomPreview = true
+                  }
                 } else {
                   Modifier
                 }

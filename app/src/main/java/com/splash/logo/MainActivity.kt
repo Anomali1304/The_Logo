@@ -168,6 +168,7 @@ class MainActivity : ComponentActivity() {
           onSaveExtractedImage = viewModel::saveExtractedImage,
           onRevertImage = viewModel::revertEntry,
           onApplyManualSpec = viewModel::applyManualSpec,
+          onPrepareZoomPreview = viewModel::ensureFullResolutionPreview,
           onVerifyBuild = viewModel::buildOnlyVerify,
           onBuildAndExport = viewModel::buildAndExport,
           onDismissBuildError = viewModel::dismissBuildError,

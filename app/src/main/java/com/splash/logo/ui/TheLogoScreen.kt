@@ -100,6 +100,7 @@ fun TheLogoScreen(
   onSaveExtractedImage: () -> Unit,
   onRevertImage: (Int) -> Unit,
   onApplyManualSpec: (Int, Int, Int, PixelFormat, Boolean) -> Unit,
+  onPrepareZoomPreview: () -> Unit = {},
   onVerifyBuild: () -> Unit,
   onBuildAndExport: () -> Unit,
   onDismissBuildError: () -> Unit,
@@ -429,6 +430,7 @@ fun TheLogoScreen(
         onApplyManualSpec = { w, h, fmt, applyMatching ->
           onApplyManualSpec(inspectedEntry.index, w, h, fmt, applyMatching)
         },
+        onPrepareZoomPreview = onPrepareZoomPreview,
         onDismiss = onCloseInspector,
       )
     }

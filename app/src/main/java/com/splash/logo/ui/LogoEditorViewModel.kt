@@ -104,7 +104,28 @@ class LogoEditorViewModel(application: Application) : AndroidViewModel(applicati
   val events: SharedFlow<UiEvent> = _events.asSharedFlow()
 
   private var inspectorJob: Job? = null
+  private var applySpecJob: Job? = null
+  private var fullResZoomJob: Job? = null
+  @Volatile private var cachedRawEntry: Triple<Int, ByteArray, ByteArray>? = null
   private var originalContainer: MtkLogoContainer? = null
+
+  private fun getOrInflateRaw(entry: LogoEntryMeta): ByteArray {
+    val cached = cachedRawEntry
+    if (cached != null && cached.first == entry.index && cached.second === entry.compressedBytes) {
+      return cached.third
+    }
+    val raw = MtkLogoCodec.inflateZlib(entry.compressedBytes)
+    cachedRawEntry = Triple(entry.index, entry.compressedBytes, raw)
+    return raw
+  }
+
+  private fun clearInspectedCache() {
+    applySpecJob?.cancel()
+    applySpecJob = null
+    fullResZoomJob?.cancel()
+    fullResZoomJob = null
+    cachedRawEntry = null
+  }
 
   init {
     refreshRootEnvironment()
@@ -182,6 +203,7 @@ class LogoEditorViewModel(application: Application) : AndroidViewModel(applicati
         parsed to thumbMap
       }
 
+    clearInspectedCache()
     originalContainer = container
     val visibleEntries = container.entries.filter { MtkLogoCodec.isSensibleScreenEntry(it) }
     val skippedSmall = container.entries.size - visibleEntries.size
@@ -211,6 +233,7 @@ class LogoEditorViewModel(application: Application) : AndroidViewModel(applicati
   fun exitEditor() {
     inspectorJob?.cancel()
     inspectorJob = null
+    clearInspectedCache()
     originalContainer = null
     _uiState.update {
       it.copy(
@@ -242,22 +265,23 @@ class LogoEditorViewModel(application: Application) : AndroidViewModel(applicati
   fun openInspector(index: Int) {
     val entry = _uiState.value.container?.entries?.getOrNull(index) ?: return
     inspectorJob?.cancel()
+    clearInspectedCache()
     _uiState.update {
       it.copy(inspectedIndex = index, inspectedFullBitmap = null, inspectedCandidates = emptyList())
     }
     inspectorJob =
       viewModelScope.launch {
         try {
-          val (fullBmp, candidates) =
+          val (previewBmp, candidates) =
             withContext(Dispatchers.Default) {
-              val raw = MtkLogoCodec.inflateZlib(entry.compressedBytes)
-              val bmp = entry.spec?.let { PixelBitmapConverter.decodeFullBitmap(raw, it) }
+              val raw = getOrInflateRaw(entry)
+              val bmp = entry.spec?.let { PixelBitmapConverter.decodeThumbnail(raw, it, maxEdgePx = 800) }
               val suggested = MtkLogoCodec.suggestDimensionCandidates(entry.rawByteSize)
               bmp to suggested
             }
           if (_uiState.value.inspectedIndex == index) {
             _uiState.update {
-              it.copy(inspectedFullBitmap = fullBmp, inspectedCandidates = candidates)
+              it.copy(inspectedFullBitmap = previewBmp, inspectedCandidates = candidates)
             }
           }
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -268,9 +292,41 @@ class LogoEditorViewModel(application: Application) : AndroidViewModel(applicati
       }
   }
 
+  fun ensureFullResolutionPreview() {
+    val idx = _uiState.value.inspectedIndex ?: return
+    val entry = _uiState.value.container?.entries?.getOrNull(idx) ?: return
+    val spec = entry.spec ?: return
+    val currentBmp = _uiState.value.inspectedFullBitmap
+    if (currentBmp != null && !currentBmp.isRecycled &&
+      currentBmp.width == spec.width && currentBmp.height == spec.height
+    ) {
+      return
+    }
+    fullResZoomJob?.cancel()
+    fullResZoomJob =
+      viewModelScope.launch {
+        try {
+          val fullBmp =
+            withContext(Dispatchers.Default) {
+              val raw = getOrInflateRaw(entry)
+              PixelBitmapConverter.decodeFullBitmap(raw, spec)
+            }
+          val latestState = _uiState.value
+          if (latestState.inspectedIndex == idx &&
+            latestState.container?.entries?.getOrNull(idx)?.spec == spec
+          ) {
+            _uiState.update { it.copy(inspectedFullBitmap = fullBmp) }
+          }
+        } catch (_: kotlinx.coroutines.CancellationException) {
+        } catch (_: Exception) {
+        }
+      }
+  }
+
   fun closeInspector() {
     inspectorJob?.cancel()
     inspectorJob = null
+    clearInspectedCache()
     _uiState.update {
       it.copy(inspectedIndex = null, inspectedFullBitmap = null, inspectedCandidates = emptyList())
     }
@@ -292,20 +348,32 @@ class LogoEditorViewModel(application: Application) : AndroidViewModel(applicati
 
   fun saveExtractedImageToUri(uri: Uri) {
     val entry = _uiState.value.inspectedEntry ?: return
-    val bmp = _uiState.value.inspectedFullBitmap
-    if (bmp == null || bmp.isRecycled) {
-      viewModelScope.launch {
-        _events.emit(UiEvent.ShowSnackbar("Image preview is not decoded yet.", isError = true))
-      }
-      return
-    }
+    val spec = entry.spec ?: return
+    val currentBmp = _uiState.value.inspectedFullBitmap
     viewModelScope.launch {
       try {
         withContext(Dispatchers.IO) {
-          val resolver = getApplication<Application>().contentResolver
-          resolver.openOutputStream(uri)?.use { os ->
-            bmp.compress(Bitmap.CompressFormat.PNG, 100, os)
-          } ?: throw IllegalStateException("Could not open output stream for saving image.")
+          val exportBmp =
+            if (currentBmp != null && !currentBmp.isRecycled &&
+              currentBmp.width == spec.width && currentBmp.height == spec.height
+            ) {
+              currentBmp
+            } else {
+              withContext(Dispatchers.Default) {
+                val raw = getOrInflateRaw(entry)
+                PixelBitmapConverter.decodeFullBitmap(raw, spec)
+              }
+            }
+          try {
+            val resolver = getApplication<Application>().contentResolver
+            resolver.openOutputStream(uri)?.use { os ->
+              exportBmp.compress(Bitmap.CompressFormat.PNG, 100, os)
+            } ?: throw IllegalStateException("Could not open output stream for saving image.")
+          } finally {
+            if (exportBmp !== currentBmp) {
+              exportBmp.recycle()
+            }
+          }
         }
         _events.emit(UiEvent.ShowSnackbar("Saved screen #${entry.index} successfully."))
       } catch (e: Exception) {
@@ -329,20 +397,21 @@ class LogoEditorViewModel(application: Application) : AndroidViewModel(applicati
         isModified = false,
       )
 
+    clearInspectedCache()
     viewModelScope.launch {
       _uiState.update { it.copy(isBusy = true, busyMessage = "Restoring original screen #$index…") }
       try {
-        val (thumbBmp, fullBmp) =
+        val (thumbBmp, previewBmp) =
           withContext(Dispatchers.Default) {
-            val raw = MtkLogoCodec.inflateZlib(restoredEntry.compressedBytes)
+            val raw = getOrInflateRaw(restoredEntry)
             val thumb = activeSpec?.let { PixelBitmapConverter.decodeThumbnail(raw, it, 320) }
-            val full =
+            val preview =
               if (_uiState.value.inspectedIndex == index && activeSpec != null) {
-                PixelBitmapConverter.decodeFullBitmap(raw, activeSpec)
+                PixelBitmapConverter.decodeThumbnail(raw, activeSpec, maxEdgePx = 800)
               } else {
                 null
               }
-            thumb to full
+            thumb to preview
           }
 
         val updatedThumbs = _uiState.value.thumbnails.toMutableMap()
@@ -359,7 +428,7 @@ class LogoEditorViewModel(application: Application) : AndroidViewModel(applicati
             container = current.copy(entries = updatedEntries),
             thumbnails = updatedThumbs,
             inspectedFullBitmap =
-              if (state.inspectedIndex == index) fullBmp ?: state.inspectedFullBitmap
+              if (state.inspectedIndex == index) previewBmp ?: state.inspectedFullBitmap
               else state.inspectedFullBitmap,
             lastBuildOutput = null,
             buildErrorMessage = null,
@@ -406,47 +475,91 @@ class LogoEditorViewModel(application: Application) : AndroidViewModel(applicati
       return
     }
 
-    val newSpec = ImageSpec(width, height, format, isAutoDetected = false)
-    viewModelScope.launch {
-      _uiState.update { it.copy(isBusy = true, busyMessage = "Decoding pixels…") }
-      try {
-        val updatedThumbs = _uiState.value.thumbnails.toMutableMap()
-        var fullBitmapForInspected: Bitmap? = _uiState.value.inspectedFullBitmap
-        val updatedEntries =
-          withContext(Dispatchers.Default) {
-            current.entries.map { entry ->
-              val matches =
-                entry.index == index ||
-                  (applyToMatchingByteSize &&
-                    entry.spec == null &&
-                    entry.rawByteSize == targetEntry.rawByteSize)
-              if (matches) {
-                val raw = MtkLogoCodec.inflateZlib(entry.compressedBytes)
-                updatedThumbs[entry.index] = PixelBitmapConverter.decodeThumbnail(raw, newSpec, 360)
-                if (entry.index == _uiState.value.inspectedIndex) {
-                  fullBitmapForInspected = PixelBitmapConverter.decodeFullBitmap(raw, newSpec)
-                }
-                entry.copy(spec = newSpec)
-              } else {
-                entry
-              }
-            }
-          }
-        _uiState.update {
-          it.copy(
-            isBusy = false,
-            busyMessage = null,
-            container = current.copy(entries = updatedEntries),
-            thumbnails = updatedThumbs,
-            inspectedFullBitmap = fullBitmapForInspected,
-          )
+    val matchingEntries =
+      if (applyToMatchingByteSize) {
+        current.entries.filter {
+          it.index == index || (it.spec == null && it.rawByteSize == targetEntry.rawByteSize)
         }
-        _events.emit(UiEvent.ShowSnackbar("Applied ${width}×${height} ${format.shortLabel}"))
-      } catch (e: Exception) {
-        _uiState.update { it.copy(isBusy = false, busyMessage = null) }
-        _events.emit(UiEvent.ShowSnackbar("Decode error: ${e.message}", isError = true))
+      } else {
+        listOf(targetEntry)
       }
+
+    val isSameSpec =
+      targetEntry.spec?.width == width &&
+        targetEntry.spec.height == height &&
+        targetEntry.spec.pixelFormat == format
+    if (isSameSpec && matchingEntries.size <= 1) {
+      return
     }
+
+    val newSpec = ImageSpec(width, height, format, isAutoDetected = false)
+    val showLoadingBanner = matchingEntries.size > 2
+    applySpecJob?.cancel()
+    fullResZoomJob?.cancel()
+    applySpecJob =
+      viewModelScope.launch {
+        if (showLoadingBanner) {
+          _uiState.update { it.copy(isBusy = true, busyMessage = "Decoding pixels…") }
+        }
+        try {
+          val inspectedIdx = _uiState.value.inspectedIndex
+          val (decodedThumbs, previewForInspected) =
+            withContext(Dispatchers.Default) {
+              var previewBmp: Bitmap? = null
+              val pairs = coroutineScope {
+                matchingEntries
+                  .map { entry ->
+                    async(Dispatchers.Default) {
+                      val raw =
+                        if (entry.index == index) getOrInflateRaw(entry)
+                        else MtkLogoCodec.inflateZlib(entry.compressedBytes)
+                      val thumb = PixelBitmapConverter.decodeThumbnail(raw, newSpec, 320)
+                      if (entry.index == inspectedIdx) {
+                        previewBmp = PixelBitmapConverter.decodeThumbnail(raw, newSpec, maxEdgePx = 800)
+                      }
+                      entry.index to thumb
+                    }
+                  }
+                  .awaitAll()
+              }
+              pairs to previewBmp
+            }
+
+          val matchedSet = matchingEntries.mapTo(HashSet(matchingEntries.size)) { it.index }
+          _uiState.update { state ->
+            val latestContainer = state.container ?: return@update state
+            val updatedThumbs = state.thumbnails.toMutableMap()
+            for ((idx, bmp) in decodedThumbs) {
+              updatedThumbs[idx] = bmp
+            }
+            val updatedEntries =
+              latestContainer.entries.map { entry ->
+                if (entry.index in matchedSet) entry.copy(spec = newSpec) else entry
+              }
+            state.copy(
+              isBusy = if (showLoadingBanner) false else state.isBusy,
+              busyMessage = if (showLoadingBanner) null else state.busyMessage,
+              container = latestContainer.copy(entries = updatedEntries),
+              thumbnails = updatedThumbs,
+              inspectedFullBitmap = previewForInspected ?: state.inspectedFullBitmap,
+            )
+          }
+          if (matchingEntries.size > 1) {
+            _events.emit(
+              UiEvent.ShowSnackbar(
+                "Applied ${width}×${height} ${format.shortLabel} to ${matchingEntries.size} screens"
+              )
+            )
+          }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          if (showLoadingBanner) {
+            _uiState.update { it.copy(isBusy = false, busyMessage = null) }
+          }
+          _events.emit(UiEvent.ShowSnackbar("Decode error: ${e.message}", isError = true))
+        }
+      }
   }
 
   private var pendingReplaceTarget: PendingReplaceTarget? = null
@@ -540,7 +653,8 @@ class LogoEditorViewModel(application: Application) : AndroidViewModel(applicati
                 updatedThumbs[entry.index] = thumbBmp
                 if (entry.index == inspectedIdx) {
                   val raw = MtkLogoCodec.inflateZlib(compBytes)
-                  updatedInspectedBmp = PixelBitmapConverter.decodeFullBitmap(raw, spec)
+                  cachedRawEntry = Triple(entry.index, compBytes, raw)
+                  updatedInspectedBmp = PixelBitmapConverter.decodeThumbnail(raw, spec, maxEdgePx = 800)
                 }
                 entry.copy(
                   compressedBytes = compBytes,
