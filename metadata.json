@@ -1,0 +1,6 @@
+{
+  "name": "The Logo",
+  "description": "MediaTek logo.img boot splash editor with Material You UI, pixel format detection, and optional root partition tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
