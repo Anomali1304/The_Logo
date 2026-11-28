@@ -240,6 +240,7 @@ fun ContainerSummaryCard(
   visibleScreenCount: Int,
   hiddenSmallAssetCount: Int,
   modifiedCount: Int,
+  effectiveLimitBytes: Long?,
   fitMode: FitMode,
   trimTo512: Boolean,
   lastBuildOutput: BuildOutput?,
@@ -251,15 +252,15 @@ fun ContainerSummaryCard(
   modifier: Modifier = Modifier,
 ) {
   val payloadBytes = container.currentPayloadEnd
-  val originalBytes = container.originalFileSize.toLong().coerceAtLeast(1L)
-  val rawRatio = (payloadBytes.toFloat() / originalBytes.toFloat()).coerceIn(0f, 1.15f)
+  val limitForBar = (effectiveLimitBytes ?: payloadBytes).coerceAtLeast(1L)
+  val rawRatio = (payloadBytes.toFloat() / limitForBar.toFloat()).coerceIn(0f, 1.15f)
   val animatedProgress by
     animateFloatAsState(
       targetValue = rawRatio.coerceAtMost(1f),
       animationSpec = tween(durationMillis = 200),
       label = "payload_meter_progress",
     )
-  val isOverBudget = payloadBytes > originalBytes
+  val isOverBudget = effectiveLimitBytes != null && payloadBytes > effectiveLimitBytes
 
   Card(
     modifier = modifier.fillMaxWidth(),
@@ -326,20 +327,24 @@ fun ContainerSummaryCard(
             else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-          text = "Limit ${formatByteSize(originalBytes)}",
+          text =
+            if (effectiveLimitBytes != null) "Limit ${formatByteSize(effectiveLimitBytes)}"
+            else "Trimmed .img (auto-expands)",
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
-      Spacer(Modifier.height(6.dp))
-      LinearProgressIndicator(
-        progress = { animatedProgress },
-        modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
-        color =
-          if (isOverBudget) MaterialTheme.colorScheme.error
-          else MaterialTheme.colorScheme.primary,
-        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-      )
+      if (effectiveLimitBytes != null) {
+        Spacer(Modifier.height(6.dp))
+        LinearProgressIndicator(
+          progress = { animatedProgress },
+          modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+          color =
+            if (isOverBudget) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.primary,
+          trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        )
+      }
 
       if (buildErrorMessage != null) {
         Surface(

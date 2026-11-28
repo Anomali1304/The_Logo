@@ -76,6 +76,13 @@ data class MtkLogoContainer(
       return 512L + tableBytes + compBytes
     }
 
+  val isLikelyTrimmed: Boolean
+    get() {
+      val originalEnd = 512L + originalTot
+      val trailing = originalFileSize.toLong() - originalEnd
+      return trailing in 0L until 512L
+    }
+
   override fun equals(other: Any?): Boolean {
     if (this === other) return true
     if (other !is MtkLogoContainer) return false

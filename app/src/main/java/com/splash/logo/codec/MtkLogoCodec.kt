@@ -231,7 +231,11 @@ object MtkLogoCodec {
     )
   }
 
-  fun build(container: MtkLogoContainer, trimTo512: Boolean = true): BuildOutput {
+  fun build(
+    container: MtkLogoContainer,
+    trimTo512: Boolean = true,
+    maxFileSizeBytes: Long? = container.originalFileSize.toLong(),
+  ): BuildOutput {
     val entries = container.entries
     if (entries.isEmpty()) {
       throw MtkLogoException.CorruptHeader("Cannot build empty logo container.")
@@ -248,21 +252,23 @@ object MtkLogoCodec {
     val totNew = cursor
     val payloadEnd = HEADER_SIZE.toLong() + totNew
 
-    if (payloadEnd > container.originalFileSize.toLong()) {
-      throw MtkLogoException.BuildSizeExceeded(payloadEnd, container.originalFileSize.toLong())
+    if (maxFileSizeBytes != null && payloadEnd > maxFileSizeBytes) {
+      throw MtkLogoException.BuildSizeExceeded(payloadEnd, maxFileSizeBytes)
     }
 
-    val newOffset4 = totNew + container.hdrDelta
+    val originalOffset4 = container.originalTot + container.hdrDelta
+    val newOffset4 = if (originalOffset4 == 0L) 0L else totNew + container.hdrDelta
     if (newOffset4 < 0L || newOffset4 > 0xFFFFFFFFL) {
       throw MtkLogoException.CorruptHeader("Computed offset 4 value ($newOffset4) overflows uint32.")
     }
 
+    val aligned = ((payloadEnd + 511L) / 512L) * 512L
     val outputSize: Int =
       if (trimTo512) {
-        val aligned = ((payloadEnd + 511L) / 512L) * 512L
-        minOf(aligned, container.originalFileSize.toLong()).toInt()
+        if (maxFileSizeBytes != null) minOf(aligned, maxFileSizeBytes).toInt()
+        else aligned.toInt()
       } else {
-        container.originalFileSize
+        maxOf(aligned, container.originalFileSize.toLong()).toInt()
       }
 
     val out = ByteArray(outputSize) { 0xFF.toByte() }

@@ -309,6 +309,7 @@ fun TheLogoScreen(
                     visibleScreenCount = editableEntries.size,
                     hiddenSmallAssetCount = state.hiddenSmallAssetCount,
                     modifiedCount = state.modifiedCount,
+                    effectiveLimitBytes = state.effectiveBuildLimitBytes,
                     fitMode = state.fitMode,
                     trimTo512 = state.trimTo512,
                     lastBuildOutput = state.lastBuildOutput,

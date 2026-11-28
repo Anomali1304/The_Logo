@@ -91,6 +91,20 @@ data class LogoUiState(
 
   val unresolvedCount: Int
     get() = editableEntries.count { it.spec == null }
+
+  val effectiveBuildLimitBytes: Long?
+    get() {
+      val activeContainer = container ?: return null
+      if (!activeContainer.isLikelyTrimmed) {
+        return activeContainer.originalFileSize.toLong()
+      }
+      val partitions = rootEnv?.partitions.orEmpty()
+      val partitionLimit =
+        partitions.getOrNull(selectedPartitionIndex)?.sizeBytes?.takeIf { it > 0L }
+          ?: partitions.firstOrNull { it.isActiveSlot && it.sizeBytes > 0L }?.sizeBytes
+          ?: partitions.firstOrNull { it.sizeBytes > 0L }?.sizeBytes
+      return partitionLimit?.let { maxOf(it, activeContainer.originalFileSize.toLong()) }
+    }
 }
 
 class LogoEditorViewModel(application: Application) : AndroidViewModel(application) {
@@ -694,14 +708,19 @@ class LogoEditorViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   fun buildAndExport() {
-    val container = _uiState.value.container ?: return
-    val trim = _uiState.value.trimTo512
+    val state = _uiState.value
+    val container = state.container ?: return
+    val trim = state.trimTo512
+    val maxLimit = state.effectiveBuildLimitBytes
     viewModelScope.launch {
       _uiState.update {
         it.copy(isBusy = true, busyMessage = "Building & verifying new_logo.img…", buildErrorMessage = null)
       }
       try {
-        val output = withContext(Dispatchers.Default) { MtkLogoCodec.build(container, trimTo512 = trim) }
+        val output =
+          withContext(Dispatchers.Default) {
+            MtkLogoCodec.build(container, trimTo512 = trim, maxFileSizeBytes = maxLimit)
+          }
         _uiState.update {
           it.copy(isBusy = false, busyMessage = null, lastBuildOutput = output, buildErrorMessage = null)
         }
@@ -717,14 +736,19 @@ class LogoEditorViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   fun buildOnlyVerify() {
-    val container = _uiState.value.container ?: return
-    val trim = _uiState.value.trimTo512
+    val state = _uiState.value
+    val container = state.container ?: return
+    val trim = state.trimTo512
+    val maxLimit = state.effectiveBuildLimitBytes
     viewModelScope.launch {
       _uiState.update {
         it.copy(isBusy = true, busyMessage = "Verifying build…", buildErrorMessage = null)
       }
       try {
-        val output = withContext(Dispatchers.Default) { MtkLogoCodec.build(container, trimTo512 = trim) }
+        val output =
+          withContext(Dispatchers.Default) {
+            MtkLogoCodec.build(container, trimTo512 = trim, maxFileSizeBytes = maxLimit)
+          }
         _uiState.update {
           it.copy(isBusy = false, busyMessage = null, lastBuildOutput = output, buildErrorMessage = null)
         }

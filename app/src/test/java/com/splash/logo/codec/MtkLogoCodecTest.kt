@@ -185,4 +185,34 @@ class MtkLogoCodecTest {
       // expected
     }
   }
+
+  @Test
+  fun `allows re-editing and expanding a previously trimmed logo img`() {
+    val img0 = ByteArray(2048) { 0x11 }
+    val original = createSyntheticLogoImg(listOf(img0), hdrDelta = 512L, totalFileSize = 16384)
+    val parsedOriginal = MtkLogoCodec.parse(original, "dd_logo.img")
+    assertFalse(parsedOriginal.isLikelyTrimmed)
+
+    val trimmedBuild = MtkLogoCodec.build(parsedOriginal, trimTo512 = true)
+    val reopenedTrimmed = MtkLogoCodec.parse(trimmedBuild.bytes, "new_logo.img")
+    assertTrue(reopenedTrimmed.isLikelyTrimmed)
+
+    // Replace with larger incompressible image that exceeds trimmed file size
+    val largerRaw = ByteArray(2048) { ((it * 1103515245 + 12345) ushr 16).toByte() }
+    val largerComp = MtkLogoCodec.deflateZlib(largerRaw)
+    val reEdited =
+      reopenedTrimmed.copy(
+        entries =
+          listOf(
+            reopenedTrimmed.entries[0].copy(compressedBytes = largerComp, isModified = true)
+          )
+      )
+
+    assertTrue(reEdited.currentPayloadEnd > reopenedTrimmed.originalFileSize.toLong())
+    val rebuiltExpanded = MtkLogoCodec.build(reEdited, trimTo512 = true, maxFileSizeBytes = null)
+    assertTrue(rebuiltExpanded.bytes.size > reopenedTrimmed.originalFileSize)
+
+    val reparsedExpanded = MtkLogoCodec.parse(rebuiltExpanded.bytes, "new_logo_v2.img")
+    assertArrayEquals(largerRaw, MtkLogoCodec.inflateZlib(reparsedExpanded.entries[0].compressedBytes))
+  }
 }
